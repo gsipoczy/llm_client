@@ -85,7 +85,7 @@ pub async fn generate_image_png(prompt: &str, target_size: u32) -> Result<Vec<u8
     });
 
     let resp = http
-        .post("https://openai.com")
+        .post("https://api.openai.com/v1/images/generations")
         .bearer_auth(api_key)
         .json(&body)
         .send()
