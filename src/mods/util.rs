@@ -202,7 +202,7 @@ pub async fn generate_image_for_model(
             }
 
             let resp = http
-                .post("https://openai.com")
+                .post("https://api.openai.com/v1/images/generations")
                 .bearer_auth(api_key)
                 .json(&body)
                 .send()
