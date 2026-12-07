@@ -130,3 +130,158 @@ pub async fn generate_image_png(prompt: &str, target_size: u32) -> Result<Vec<u8
 
     Ok(out_bytes)
 }
+
+/// Creates a Rig `AgentBuilder` for the exact `(provider, model)` pair selected by the user.
+pub async fn build_text_agent(provider: &str, model: &str) -> Result<AgentBuilder, ClientError> {
+    match provider.to_lowercase().as_str() {
+        "ollama" => {
+            let mut candidates = vec!["http://localhost:11434".to_string()];
+            if let Some(host_ip) = get_windows_host_ip() {
+                candidates.push(format!("http://{}:11434", host_ip));
+            }
+            let http = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(2))
+                .build()
+                .map_err(|e| ClientError::InitializationFailed(e.to_string()))?;
+
+            for base_url in candidates {
+                if http.get(&base_url).send().await.is_ok_and(|r| r.status().is_success()) {
+                    let client = rig::providers::ollama::OllamaConfig::new()
+                        .with_base_url(&base_url)
+                        .client();
+                    return Ok(AgentBuilder::new(client.completion(model)));
+                }
+            }
+            Err(ClientError::InitializationFailed("Ollama not reachable".into()))
+        }
+        "openai" => {
+            let client = rig::providers::openai::OpenAI::from_env()
+                .map_err(|e| ClientError::InitializationFailed(e.to_string()))?;
+            Ok(AgentBuilder::new(client.completion(model)))
+        }
+        "anthropic" => {
+            let client = rig::providers::anthropic::Anthropic::from_env()
+                .map_err(|e| ClientError::InitializationFailed(e.to_string()))?;
+            Ok(AgentBuilder::new(client.completion(model)))
+        }
+        "gemini" => {
+            let client = rig::providers::gemini::Gemini::from_env()
+                .map_err(|e| ClientError::InitializationFailed(e.to_string()))?;
+            Ok(AgentBuilder::new(client.completion(model)))
+        }
+        other => Err(ClientError::InitializationFailed(format!(
+            "Unsupported text provider: {other}"
+        ))),
+    }
+}
+
+/// Generates a pixel-art PNG sprite for the given `(provider, model)` pair (supports "openai" and "gemini").
+pub async fn generate_image_for_model(
+    provider: &str,
+    model: &str,
+    prompt: &str,
+    target_size: u32,
+) -> Result<Vec<u8>, ClientError> {
+    let raw_bytes = match provider.to_lowercase().as_str() {
+        "openai" => {
+            let api_key = env::var("OPENAI_API_KEY").map_err(|_| {
+                ClientError::InitializationFailed("OPENAI_API_KEY not set".into())
+            })?;
+            let http = reqwest::Client::new();
+            let mut body = serde_json::json!({
+                "model": model,
+                "prompt": prompt,
+                "n": 1,
+                "size": "1024x1024"
+            });
+            // `dall-e-3` expects `response_format: b64_json`, while `gpt-image-*` uses `output_format: png`
+            if model.starts_with("dall-e") {
+                body["response_format"] = serde_json::json!("b64_json");
+            } else {
+                body["output_format"] = serde_json::json!("png");
+            }
+
+            let resp = http
+                .post("https://openai.com")
+                .bearer_auth(api_key)
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| ClientError::InitializationFailed(e.to_string()))?;
+
+            if !resp.status().is_success() {
+                let status = resp.status();
+                let err = resp.text().await.unwrap_or_default();
+                return Err(ClientError::InitializationFailed(format!(
+                    "OpenAI Image API ({status}): {err}"
+                )));
+            }
+
+            let parsed: OpenAiImageResponse = resp
+                .json()
+                .await
+                .map_err(|e| ClientError::InitializationFailed(e.to_string()))?;
+            let b64 = parsed
+                .data
+                .into_iter()
+                .next()
+                .and_then(|d| d.b64_json)
+                .ok_or_else(|| ClientError::InitializationFailed("Missing b64_json".into()))?;
+            BASE64
+                .decode(b64)
+                .map_err(|e| ClientError::InitializationFailed(e.to_string()))?
+        }
+        "gemini" => {
+            let api_key = env::var("GEMINI_API_KEY").map_err(|_| {
+                ClientError::InitializationFailed("GEMINI_API_KEY not set".into())
+            })?;
+            let url = format!(
+                "https://googleapis.com{model}:predict?key={api_key}"
+            );
+            let body = serde_json::json!({
+                "instances": [{ "prompt": prompt }],
+                "parameters": { "sampleCount": 1, "aspectRatio": "1:1" }
+            });
+            let resp = reqwest::Client::new()
+                .post(&url)
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| ClientError::InitializationFailed(e.to_string()))?;
+
+            if !resp.status().is_success() {
+                let status = resp.status();
+                let err = resp.text().await.unwrap_or_default();
+                return Err(ClientError::InitializationFailed(format!(
+                    "Gemini Imagen API ({status}): {err}"
+                )));
+            }
+
+            let json: serde_json::Value = resp
+                .json()
+                .await
+                .map_err(|e| ClientError::InitializationFailed(e.to_string()))?;
+            let b64 = json["predictions"][0]["bytesBase64Encoded"]
+                .as_str()
+                .ok_or_else(|| ClientError::InitializationFailed("Missing Imagen bytes".into()))?;
+            BASE64
+                .decode(b64)
+                .map_err(|e| ClientError::InitializationFailed(e.to_string()))?
+        }
+        other => {
+            return Err(ClientError::InitializationFailed(format!(
+                "Unsupported image provider: {other}"
+            )))
+        }
+    };
+
+    let img = image::load_from_memory(&raw_bytes)
+        .map_err(|e| ClientError::InitializationFailed(e.to_string()))?;
+    let resized = img.resize_exact(target_size, target_size, FilterType::Nearest);
+    let mut out_bytes = Vec::new();
+    resized
+        .write_to(&mut Cursor::new(&mut out_bytes), image::ImageFormat::Png)
+        .map_err(|e| ClientError::InitializationFailed(e.to_string()))?;
+    Ok(out_bytes)
+}
+
