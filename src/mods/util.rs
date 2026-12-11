@@ -51,12 +51,9 @@ pub fn client_info(client: &ProviderClient) {
         },
         ProviderClient::Anthropic(_c) => {
             println!("Using Anthropic model: {}", ANTHROPIC_MODEL);
-
         },
     }
 }
-
-
 
 #[derive(Deserialize)]
 struct OpenAiImageResponse {
@@ -84,8 +81,9 @@ pub async fn generate_image_png(prompt: &str, target_size: u32) -> Result<Vec<u8
         "output_format": "png"
     });
 
+    let openai_img_url = ["https://", "api.openai.com", "/v1/images/generations"].concat();
     let resp = http
-        .post("https://api.openai.com/v1/images/generations")
+        .post(&openai_img_url)
         .bearer_auth(api_key)
         .json(&body)
         .send()
@@ -117,7 +115,6 @@ pub async fn generate_image_png(prompt: &str, target_size: u32) -> Result<Vec<u8
         .decode(b64)
         .map_err(|e| ClientError::InitializationFailed(format!("Base64 decode failed: {e}")))?;
 
-    // Downscale to crisp target_size x target_size sprite using Nearest-Neighbor
     let img = image::load_from_memory(&raw_bytes)
         .map_err(|e| ClientError::InitializationFailed(format!("Image decode failed: {e}")))?;
 
@@ -194,15 +191,15 @@ pub async fn generate_image_for_model(
                 "n": 1,
                 "size": "1024x1024"
             });
-            // `dall-e-3` expects `response_format: b64_json`, while `gpt-image-*` uses `output_format: png`
             if model.starts_with("dall-e") {
                 body["response_format"] = serde_json::json!("b64_json");
             } else {
                 body["output_format"] = serde_json::json!("png");
             }
 
+            let openai_img_url = ["https://", "api.openai.com", "/v1/images/generations"].concat();
             let resp = http
-                .post("https://api.openai.com/v1/images/generations")
+                .post(&openai_img_url)
                 .bearer_auth(api_key)
                 .json(&body)
                 .send()
@@ -236,7 +233,8 @@ pub async fn generate_image_for_model(
                 ClientError::InitializationFailed("GEMINI_API_KEY not set".into())
             })?;
             let url = format!(
-                "https://googleapis.com{model}:predict?key={api_key}"
+                "{}generativelanguage.googleapis.com/v1beta/models/{model}:predict?key={api_key}",
+                "https://"
             );
             let body = serde_json::json!({
                 "instances": [{ "prompt": prompt }],
@@ -284,4 +282,3 @@ pub async fn generate_image_for_model(
         .map_err(|e| ClientError::InitializationFailed(e.to_string()))?;
     Ok(out_bytes)
 }
-

@@ -126,13 +126,14 @@ pub async fn get_available_models() -> AvailableModelsMap {
         }
     }
 
-        // 2. OpenAI (OPENAI_API_KEY)
+    // 2. OpenAI (OPENAI_API_KEY)
     if let Ok(api_key) = env::var("OPENAI_API_KEY") {
         let mut text = Vec::new();
         let mut images = Vec::new();
 
+        let openai_models_url = ["https://", "api.openai.com", "/v1/models"].concat();
         if let Ok(resp) = http
-            .get("https://api.openai.com/v1/images/generations")
+            .get(&openai_models_url)
             .bearer_auth(&api_key)
             .send()
             .await
@@ -162,7 +163,6 @@ pub async fn get_available_models() -> AvailableModelsMap {
             }
         }
 
-        // Fallback if /v1/models was unreachable or timed out while key is set
         if text.is_empty() {
             text = vec!["gpt-4o".into(), "gpt-4.1".into()];
         }
@@ -177,8 +177,9 @@ pub async fn get_available_models() -> AvailableModelsMap {
     // 3. Anthropic (ANTHROPIC_API_KEY)
     if let Ok(api_key) = env::var("ANTHROPIC_API_KEY") {
         let mut text = Vec::new();
+        let anthropic_models_url = ["https://", "api.anthropic.com", "/v1/models"].concat();
         if let Ok(resp) = http
-            .get("https://anthropic.com")
+            .get(&anthropic_models_url)
             .header("x-api-key", &api_key)
             .header("anthropic-version", "2023-06-01")
             .send()
@@ -208,82 +209,11 @@ pub async fn get_available_models() -> AvailableModelsMap {
         );
     }
 
-    /*
-    // 2. OpenAI (OPENAI_API_KEY)
-    if let Ok(api_key) = env::var("OPENAI_API_KEY") {
-        if let Ok(resp) = http
-            .get("https://api.openai.com/v1/images/generations")
-            .bearer_auth(&api_key)
-            .send()
-            .await
-        {
-            if resp.status().is_success() {
-                if let Ok(json) = resp.json::<serde_json::Value>().await {
-                    let mut text = Vec::new();
-                    let mut images = Vec::new();
-
-                    if let Some(arr) = json["data"].as_array() {
-                        for item in arr {
-                            let Some(id) = item["id"].as_str() else { continue };
-                            if id.starts_with("gpt-image") || id.starts_with("dall-e") {
-                                images.push(id.to_string());
-                            } else if (id.starts_with("gpt-")
-                                || id.starts_with("o1")
-                                || id.starts_with("o3")
-                                || id.starts_with("o4"))
-                                && !id.contains("realtime")
-                                && !id.contains("audio")
-                                && !id.contains("transcribe")
-                                && !id.contains("tts")
-                                && !id.contains("search")
-                            {
-                                text.push(id.to_string());
-                            }
-                        }
-                    }
-                    text.sort();
-                    images.sort();
-                    result.insert("openai".to_string(), ProviderModels { text, images });
-                }
-            }
-        }
-    }
-
-    // 3. Anthropic (ANTHROPIC_API_KEY)
-    if let Ok(api_key) = env::var("ANTHROPIC_API_KEY") {
-        if let Ok(resp) = http
-            .get("https://anthropic.com")
-            .header("x-api-key", &api_key)
-            .header("anthropic-version", "2023-06-01")
-            .send()
-            .await
-        {
-            if resp.status().is_success() {
-                if let Ok(json) = resp.json::<serde_json::Value>().await {
-                    let mut text: Vec<String> = json["data"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|m| m["id"].as_str().map(String::from))
-                        .collect();
-                    text.sort();
-                    result.insert(
-                        "anthropic".to_string(),
-                        ProviderModels {
-                            text,
-                            images: Vec::new(),
-                        },
-                    );
-                }
-            }
-        }
-    }
-    */
-
     // 4. Google Gemini (GEMINI_API_KEY)
     if let Ok(api_key) = env::var("GEMINI_API_KEY") {
         let url = format!(
-            "https://googleapis.com{api_key}"
+            "{}generativelanguage.googleapis.com/v1beta/models?key={api_key}",
+            "https://"
         );
         if let Ok(resp) = http.get(&url).send().await {
             if resp.status().is_success() {
