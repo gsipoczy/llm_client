@@ -308,6 +308,7 @@ pub async fn generate_book_illustration(
     model: &str,
     prompt: &str,
     target_size: u32,
+    quality: &str,
 ) -> Result<GeneratedIllustration, ClientError> {
     let (raw_bytes, tokens, usd) = match provider.to_lowercase().as_str() {
         "openai" => {
@@ -325,6 +326,7 @@ pub async fn generate_book_illustration(
                 body["response_format"] = serde_json::json!("b64_json");
             } else {
                 body["output_format"] = serde_json::json!("png");
+                body["quality"] = serde_json::json!(quality);
             }
 
             let openai_img_url = ["https://", "api.openai.com", "/v1/images/generations"].concat();
