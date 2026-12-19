@@ -55,14 +55,32 @@ pub fn client_info(client: &ProviderClient) {
     }
 }
 
+#[derive(Deserialize, Default, Clone, Copy)]
+struct OpenAiImageUsage {
+    #[serde(default)]
+    input_tokens: u64,
+    #[serde(default)]
+    output_tokens: u64,
+    #[serde(default)]
+    total_tokens: u64,
+}
+
 #[derive(Deserialize)]
 struct OpenAiImageResponse {
     data: Vec<OpenAiImageData>,
+    #[serde(default)]
+    usage: Option<OpenAiImageUsage>,
 }
 
 #[derive(Deserialize)]
 struct OpenAiImageData {
     b64_json: Option<String>,
+}
+
+pub struct GeneratedIllustration {
+    pub bytes: Vec<u8>,
+    pub tokens: u64,
+    pub usd: f64,
 }
 
 /// Generates an image via OpenAI's Image API and downscales it using Nearest-Neighbor
@@ -290,8 +308,8 @@ pub async fn generate_book_illustration(
     model: &str,
     prompt: &str,
     target_size: u32,
-) -> Result<Vec<u8>, ClientError> {
-    let raw_bytes = match provider.to_lowercase().as_str() {
+) -> Result<GeneratedIllustration, ClientError> {
+    let (raw_bytes, tokens, usd) = match provider.to_lowercase().as_str() {
         "openai" => {
             let api_key = env::var("OPENAI_API_KEY").map_err(|_| {
                 ClientError::InitializationFailed("OPENAI_API_KEY not set".into())
@@ -330,16 +348,20 @@ pub async fn generate_book_illustration(
                 .json()
                 .await
                 .map_err(|e| ClientError::InitializationFailed(e.to_string()))?;
+            let (tokens, usd) = openai_image_price(&parsed);
             let b64 = parsed
                 .data
                 .into_iter()
                 .next()
                 .and_then(|d| d.b64_json)
                 .ok_or_else(|| ClientError::InitializationFailed("Missing b64_json".into()))?;
-            BASE64
+            let decoded = BASE64
                 .decode(b64)
-                .map_err(|e| ClientError::InitializationFailed(e.to_string()))?
+                .map_err(|e| ClientError::InitializationFailed(e.to_string()))?;
+            (decoded, tokens, usd)
+            
         }
+        /*
         "gemini" => {
             let api_key = env::var("GEMINI_API_KEY").map_err(|_| {
                 ClientError::InitializationFailed("GEMINI_API_KEY not set".into())
@@ -377,7 +399,7 @@ pub async fn generate_book_illustration(
             BASE64
                 .decode(b64)
                 .map_err(|e| ClientError::InitializationFailed(e.to_string()))?
-        }
+        } */
         other => {
             return Err(ClientError::InitializationFailed(format!(
                 "Unsupported image provider: {other}"
@@ -392,6 +414,25 @@ pub async fn generate_book_illustration(
     resized
         .write_to(&mut Cursor::new(&mut out_bytes), image::ImageFormat::Png)
         .map_err(|e| ClientError::InitializationFailed(e.to_string()))?;
-    Ok(out_bytes)
+    Ok(GeneratedIllustration {
+        bytes: out_bytes,
+        tokens,
+        usd,
+    })
+}
+
+fn openai_image_price(response: &OpenAiImageResponse) -> (u64, f64) {
+    let usage = response.usage.unwrap_or_default();
+    let tot_tok = if usage.total_tokens > 0 {
+        usage.total_tokens
+    } else {
+        usage.input_tokens + usage.output_tokens
+    };
+    let usd = if tot_tok > 0 {
+        (usage.input_tokens as f64 * 5.0 + usage.output_tokens as f64 * 30.0) / 1_000_000.0
+    } else {
+        0.025
+    };
+    (tot_tok, usd)
 }
 
